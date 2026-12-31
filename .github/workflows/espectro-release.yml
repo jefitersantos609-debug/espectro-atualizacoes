@@ -1,0 +1,62 @@
+name: ESPECTRO - assinar e publicar atualização
+on:
+  push:
+    branches: [main]
+    paths: [publish-request.json]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Validar a chave sem alterar o canal ou publicar pedido existente
+        required: true
+        type: choice
+        default: validate_key
+        options: [validate_key, publish]
+permissions:
+  contents: write
+concurrency:
+  group: espectro-release-main
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'jefitersantos609-debug/espectro-atualizacoes' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: espectro-release
+    steps:
+      - name: Checkout do commit autorizado
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Confirmar a ponta atual do canal
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+      - name: Validar chave sem publicar
+        if: github.event_name == 'workflow_dispatch' && inputs.operation == 'validate_key'
+        env:
+          ESPECTRO_SIGNING_KEY_V2: ${{ secrets.ESPECTRO_SIGNING_KEY_V2 }}
+        run: python3 scripts/sign_release.py --check-key
+      - name: Validar e assinar o manifesto
+        if: github.event_name == 'push' || inputs.operation == 'publish'
+        env:
+          ESPECTRO_SIGNING_KEY_V2: ${{ secrets.ESPECTRO_SIGNING_KEY_V2 }}
+        run: python3 scripts/sign_release.py
+      - name: Ativar somente após validação
+        if: github.event_name == 'push' || inputs.operation == 'publish'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- manifest.json
+          git add -- manifest-v2.json
+          if git diff --cached --quiet; then
+            echo "A versão já está publicada."
+            exit 0
+          fi
+          test "$(git diff --cached --name-only)" = "manifest-v2.json"
+          git config user.name "ESPECTRO release bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Ativar atualização ESPECTRO v2 verificada"
+          git push origin HEAD:main
